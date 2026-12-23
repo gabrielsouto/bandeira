@@ -1,0 +1,17 @@
+{
+  "name": "bandeira",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node serve.js",
+    "test": "node --test test/*.cjs",
+    "build": "esbuild src/view.js --bundle --global-name=BandeiraView --minify --legal-comments=eof --target=es2020 --outfile=game.bundle.js"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

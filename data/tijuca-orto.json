@@ -1,0 +1,37 @@
+{
+  "image": "tijuca-orto.webp",
+  "bounds": [
+    -948.0,
+    -554.0,
+    134.0,
+    453.0
+  ],
+  "boundsOrder": [
+    "minX",
+    "minZ",
+    "maxX",
+    "maxZ"
+  ],
+  "geographicExtent": {
+    "xmin": -43.220693188883,
+    "ymin": -22.921709921248,
+    "xmax": -43.210128635749,
+    "ymax": -22.912653765185,
+    "spatialReference": {
+      "wkid": 4326,
+      "latestWkid": 4326
+    }
+  },
+  "size": [
+    3072,
+    2859
+  ],
+  "year": 2024,
+  "source": "Instituto Pereira Passos, Prefeitura da Cidade do Rio de Janeiro",
+  "collection": "Mosaico de trueortofotos 2024",
+  "license": "CC BY 4.0",
+  "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+  "sourceMetadata": "https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Imagens/Mosaico_2024/ImageServer/info/iteminfo",
+  "sourceExport": "https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Imagens/Mosaico_2024/ImageServer/exportImage?bbox=-43.220693188883%2C-22.921709921248%2C-43.210128635749%2C-22.912653765185&bboxSR=4326&imageSR=4326&size=3072%2C2859&format=jpg&f=json&adjustAspectRatio=false&interpolation=RSP_Bilinear",
+  "modifications": "Recorte, reprojeção para EPSG:4326 e compressão WebP do mosaico RGB."
+}
