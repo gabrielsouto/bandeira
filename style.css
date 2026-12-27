@@ -37,6 +37,8 @@ kbd { font-family: inherit; background: #000; border: 1px solid #444; padding: 0
 .lg-posto { background: #e74c3c; } .lg-ofi { background: #f1c40f; } .lg-lava { background: #3fb6ff; } .lg-risk { background: #ff4d4d; } .lg-surge { background: var(--surge); } .lg-rest { background: #ff6fa8; }
 
 /* painel do carro */
+#nivel { position: fixed; left: 16px; bottom: 212px; padding: 5px 10px; font: inherit; font-size: 18px; color: var(--ink, #e8ecf4); cursor: pointer; }
+#nivel small { color: var(--muted); }
 #dash { position: fixed; left: 16px; bottom: 40px; width: 260px; padding: 10px 12px; }
 #speed { font-family: 'Press Start 2P', monospace; font-size: 26px; }
 #speed small { font-size: 10px; margin-left: 8px; color: var(--muted); }

@@ -64,10 +64,12 @@ function stepPlayer(c, inp, dt, m) {
   c.y += c.vy * dt;
 }
 
+const POST_R = 0.6; // raio do poste, em px
 // Resolve colisões com o cenário e com o trânsito. Retorna a força do impacto (px/s).
 // Os carros de outros jogadores usam collideCars() direto (ver Multi.collide).
 // slide = true (direção fácil): o carro raspa no muro e segue, em vez de quicar
-function collidePlayer(c, city, npcs, slide) {
+// posts = postes por perto, [x, y] de cada um (só o modo 3D realista tem postes sólidos)
+function collidePlayer(c, city, npcs, slide, posts = []) {
   let impact = 0;
   const fx = Math.cos(c.a), fy = Math.sin(c.a);
   const P = c.p || CARP, rad = P.r;
@@ -109,6 +111,12 @@ function collidePlayer(c, city, npcs, slide) {
           else { nx = 0; ny = 1; pen = b + rad; }
         }
         separate(nx,ny,pen);cx+=nx*pen;cy+=ny*pen;
+      }
+      for (const [px, py] of posts) {
+        const dx = cx - px, dy = cy - py, d = Math.hypot(dx, dy), pen = rad + POST_R - d;
+        if (pen <= 0) continue;
+        const nx = d > 1e-3 ? dx / d : -fx, ny = d > 1e-3 ? dy / d : -fy;
+        separate(nx, ny, pen); cx += nx * pen; cy += ny * pen;
       }
     }
   }

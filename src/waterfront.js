@@ -14,7 +14,7 @@ function frondGeometry() {
 export function waterfront(scene, city, lamps) {
   const shapes = {
     box: new THREE.BoxGeometry(), trunk: new THREE.CylinderGeometry(.38,.56,1,8),
-    leaf: frondGeometry(), canopy: new THREE.ConeGeometry(1,1,8)
+    leaf: frondGeometry(), poste: new THREE.CylinderGeometry(.38,.56,1,8), braco: new THREE.BoxGeometry(), canopy: new THREE.ConeGeometry(1,1,8)
   };
   const lit = new THREE.MeshLambertMaterial({flatShading:true});
   const leaves = lit.clone(); leaves.side = THREE.DoubleSide;
@@ -57,14 +57,14 @@ export function waterfront(scene, city, lamps) {
     }
     for(const lamp of lamps){
       if(lamp.r>46)continue;
-      place('trunk',lamp.x,9,lamp.y,.8,18,.8,'#566363');
-      place('box',lamp.x,18,lamp.y+1.1,.7,.7,2.8,'#566363');
-      place('box',lamp.x,17.8,lamp.y+2.7,1.45,.65,2.3,'#fff0be');
+      place('poste',lamp.x,9,lamp.y,.8,18,.8,'#566363');
+      place('braco',lamp.x,18,lamp.y+1.1,.7,.7,2.8,'#566363');
+      place('braco',lamp.x,17.8,lamp.y+2.7,1.45,.65,2.3,'#fff0be');
     }
     for(const [shape,items] of batches){
       const batch=new THREE.InstancedMesh(shapes[shape],shape==='leaf'?leaves:lit,items.length);
       items.forEach(([matrix,color],i)=>{batch.setMatrixAt(i,matrix);batch.setColorAt(i,tint.set(color));});
-      batch.castShadow=true;batch.receiveShadow=true;scene.add(batch);meshes.push(batch);
+      batch.castShadow=true;batch.receiveShadow=true;batch.userData.keep=shape!=='poste'&&shape!=='braco';scene.add(batch);meshes.push(batch);
     }
     batches.clear();
   }

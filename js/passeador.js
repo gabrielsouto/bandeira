@@ -186,7 +186,7 @@ const Passeador = {
         g.strokeStyle = '#ebbc78'; g.lineWidth = 1; g.beginPath();
         g.moveTo(player.x - cx, player.y - cy); g.lineTo(x - cx, y - cy); g.stroke();
       }
-      World.drawPet(g, { dog: true, col: dog.color, anim: leashed && player.speed ? time * 8 + i : 0, flip: leashed && x > player.x },
+      World.drawPet(g, { dog: true, col: dog.color, anim: leashed && player.speed ? time * 8 + i : 0, flip: leashed && x > player.x, a: leashed ? player.a : 0 },
         x - cx, y - cy);
     }
   },

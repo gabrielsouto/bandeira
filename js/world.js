@@ -64,7 +64,7 @@ const World = {
   newPet() {
     const t = R.pick(this.city.pedTiles), dog = R.chance(0.55);
     return { dog, col: R.pick(dog ? DOG_COLORS : CAT_COLORS), x: t.x * 16 + 8, y: t.y * 16 + 8, tx: t.x, ty: t.y,
-      dir: R.i(0, 3), speed: dog ? R.f(14, 22) : R.f(9, 15), rest: R.f(0, 3), down: 0, anim: 0, flip: false, vx: 0, vy: 0, dodge: 0 };
+      dir: R.i(0, 3), a: 0, speed: dog ? R.f(14, 22) : R.f(9, 15), rest: R.f(0, 3), down: 0, anim: 0, flip: false, vx: 0, vy: 0, dodge: 0 };
   },
 
   updatePets(dt, car) {
@@ -87,6 +87,7 @@ const World = {
         const nx = p.x + p.vx * dt, ny = p.y + p.vy * dt;
         if (!c.solid(Math.floor(nx / 16), Math.floor(ny / 16))) { p.x = nx; p.y = ny; }
         p.anim += dt * 12;
+        this.turnPet(p, p.vx, p.vy, dt);
         if (p.dodge <= 0) { p.tx = Math.floor(p.x / 16); p.ty = Math.floor(p.y / 16); }
         continue;
       }
@@ -111,9 +112,16 @@ const World = {
         const st = Math.min(ed, p.speed * dt);
         p.x += ex / ed * st; p.y += ey / ed * st;
         if (Math.abs(ex) > 0.1) p.flip = ex < 0;
+        this.turnPet(p, ex, ey, dt);
         p.anim += dt * p.speed * 0.5;
       }
     }
+  },
+
+  // no 3D o bicho olha para onde anda (no 2D basta virar para um dos lados)
+  turnPet(p, dx, dy, dt) {
+    const d = Math.atan2(dy, dx) - p.a;
+    p.a += Math.atan2(Math.sin(d), Math.cos(d)) * Math.min(1, dt * 10);
   },
 
   drawPet(g, p, sx, sy) {
