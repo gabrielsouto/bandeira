@@ -22,7 +22,8 @@ const SPR = { player: null, npc: NPC_COLORS.map((c) => makeCarSprites(c, false))
 
 const canvas = $('game'), ctx = canvas.getContext('2d');
 // Câmeras: o 2D em pixel do Bandeira 2, a 3D de cima do 3 e a 3D atrás do veículo do 4 e do 5.
-const CAMERAS = { pixel: 'Pixel 2D', cima: '3D de cima', atras: '3D atrás' };
+// A realista é a de trás com a cidade refeita por src/real, em níveis de 0 a 9.
+const CAMERAS = { pixel: 'Pixel 2D', cima: '3D de cima', atras: '3D atrás', real: '3D realista' };
 let camera = new URLSearchParams(location.search).get('camera') || Partida.pref('camera');
 if (!CAMERAS[camera]) camera = 'atras';
 let overhead = camera === 'cima';
@@ -102,6 +103,7 @@ if (city.geo) Object.assign(player, city.spawn, { a: Math.atan2(city.geo.route[1
 Partida.place();
 const cam = { x: player.x, y: player.y };
 let shake = 0;
+const skids = []; // marcas de pneu recentes, para o modo realista, que não usa a pintura do mapa
 const traffic = new Traffic(city, 46);
 traffic.onHonk = () => Sfx.horn(0.035);
 const peds = new Peds(city, 70);
@@ -206,6 +208,8 @@ function onKey(code) {
   }
   if (Veh.cur.guided && ['KeyO', 'KeyB', 'KeyT', 'KeyU', 'KeyP', 'KeyL', 'KeyG'].includes(code)) return;
   if (Multi.roomKey(code)) return;
+  const digit = code.match(/^(Digit|Numpad)(\d)$/);
+  if (digit) { if (camera === 'real') setLevel(+digit[2]); return; }
   switch (code) {
     case 'KeyE': activeJob().accept(); break;
     case 'KeyK': if (Veh.job === 'policia') Patrulha.setSiren(!Patrulha.sirenOn); break;
@@ -293,6 +297,7 @@ function jobHello(tips) {
 $('jobbtn').addEventListener('click', () => { if (canDrive()) Garagem.jobsMenu(); });
 $('citybtn').addEventListener('click', () => { if (canDrive()) Partida.cityMenu(); });
 $('camerabtn').addEventListener('click', nextCamera);
+$('nivel').addEventListener('click', () => { setLevel((level + 1) % 10); $('nivel').blur(); });
 $('startbtn').addEventListener('click', startGame);
 
 // ---------- escolha do veículo (tela inicial) ----------
@@ -682,6 +687,8 @@ function update(dt) {
     mapCtx.beginPath();
     for (let k = 0; k < 2; k++) { mapCtx.moveTo(prevWheels[k][0], prevWheels[k][1]); mapCtx.lineTo(wheels[k][0], wheels[k][1]); }
     mapCtx.stroke();
+    for (let k = 0; k < 2; k++) skids.push([prevWheels[k][0], prevWheels[k][1], wheels[k][0], wheels[k][1]]);
+    if (skids.length > 1200) skids.splice(0, 200);
   }
   prevWheels = wheels;
   Sfx.screech(sliding && surface !== T.GRASS ? clamp(Math.abs(player.vR) / 120 + 0.3, 0, 1) : 0);
@@ -736,7 +743,9 @@ function setCamera(key) {
   const pixel = key === 'pixel', map = pixel ? maps[0] : maps.at(-1);
   stage = pixel ? PixelStage : scene3D;
   PixelStage.show(pixel); scene3D?.show(!pixel);
+  if (scene3D) scene3D.setRealistic(key === 'real');
   if (!pixel) scene3D.setOverhead(overhead);
+  showLevel();
   mapCanvas = map.image; PAL = map.art;
   $('world3d').setAttribute('aria-label', CITIES[CITY].name + ', câmera ' + CAMERAS[key]);
   for (const b of document.querySelectorAll('#campick button')) b.setAttribute('aria-pressed', b.dataset.key === key);
@@ -748,7 +757,26 @@ function nextCamera() {
   // sem 3D, a troca volta para o Pixel 2D e a preferência não muda
   if (camera !== before) { Partida.setPref('camera', camera); if (mode === 'play') toast('Câmera: ' + CAMERAS[camera]); }
 }
+// ---------- níveis do modo realista ----------
+let level = parseInt(new URLSearchParams(location.search).get('nivel') || Partida.pref('nivel') || '9', 10);
+if (!(level >= 0 && level <= 9)) level = 9;
+function setLevel(n, tell = true) {
+  level = n;
+  Partida.setPref('nivel', n);
+  showLevel();
+  if (tell) toast('Nível ' + n + ': ' + stage.LEVELS[n]);
+  warnedSlow = false;
+}
+function showLevel() {
+  const on = camera === 'real' && !!scene3D;
+  if (on) scene3D.setLevel(level);
+  $('nivel').classList.toggle('hidden', !on);
+  if (on) $('nivelnome').textContent = level + ' · ' + scene3D.LEVELS[level];
+}
+let fpsT = 0, warnedSlow = false;
 function render(dt) {
+  if (camera === 'real' && (fpsT -= dt) < 0) { fpsT = 0.5; $('nivelfps').textContent = Math.round(stage.fps) + ' fps'; }
+  if (stage.struggling && !warnedSlow && mode === 'play') { warnedSlow = true; toast('O modo realista está pesado para este aparelho. Aperte um número menor ou F2 para trocar de câmera.', 'warn'); }
   const vw = view.w, vh = view.h;
   let cx = cam.x - vw / 2, cy = cam.y - vh / 2;
   if (shake > 0) { cx += R.f(-shake, shake); cy += R.f(-shake, shake); }
@@ -760,12 +788,19 @@ function render(dt) {
   const flying = Veh.job === 'aereo' && S.flight?.boarded;
   const landing = flying ? TaxiAereo.landingGuide(player) : null;
   const roofHeight = Veh.job === 'aereo' ? stage.height(player.x, player.y) + 1 : 0;
-  const flightHeight = landing ? lerp(TaxiAereo.cruiseHeight, roofHeight, landing.progress) : roofHeight;
+  const flightHeight = landing ? lerp(stage.cruise || TaxiAereo.cruiseHeight, roofHeight, landing.progress) : roofHeight;
   stage.begin({ player, focus: cam, flightHeight, flying, landing, walking: Veh.job === 'passeador',
     siren: Patrulha.sirenOn, time, dt, dark: Light.darkness(gameMin) / NIGHT_MAX });
   drawing3D = camera !== 'pixel';
-  ctx.fillStyle = PAL.water; ctx.fillRect(0, 0, vw, vh);
-  ctx.drawImage(mapCanvas, camX, camY, Math.min(vw, mapCanvas.width), Math.min(vh, mapCanvas.height),
+  // O modo realista tem chão e noite próprios: aqui ficam só as marcações do jogo, sobre fundo transparente.
+  const bare = stage.bare;
+  if (bare) {
+    ctx.clearRect(0, 0, vw, vh);
+    ctx.strokeStyle = 'rgba(8,8,9,0.55)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (const [x, y, u, v] of skids) if (Math.abs(x - cam.x) < vw / 2 && Math.abs(y - cam.y) < vh / 2) { ctx.moveTo(x - camX, y - camY); ctx.lineTo(u - camX, v - camY); }
+    ctx.stroke();
+  } else { ctx.fillStyle = PAL.water; ctx.fillRect(0, 0, vw, vh); }
+  if (!bare) ctx.drawImage(mapCanvas, camX, camY, Math.min(vw, mapCanvas.width), Math.min(vh, mapCanvas.height),
     0, 0, Math.min(vw, mapCanvas.width), Math.min(vh, mapCanvas.height));
 
   if (!drawing3D) PixelStage.ground();
@@ -790,7 +825,7 @@ function render(dt) {
 
   // ícones flutuando sobre postos e oficinas
   for (const p of city.places) {
-    if (p.kind === 'casa') continue;
+    if (p.kind === 'casa' || bare) continue; // no realista, o lugar tem um letreiro
     const sx = Math.round(p.cx - camX), sy = Math.round(p.cy - camY + Math.sin(time * 3 + p.cx) * 2);
     if (sx < -20 || sy < -20 || sx > vw + 20 || sy > vh + 20) continue;
     const ic = p.kind === 'posto' ? ICONS.fuel : p.kind === 'lavajato' ? ICONS.drop : ICONS.wrench;
@@ -815,7 +850,8 @@ function render(dt) {
   else drawCar(SPR.player, player.x, player.y, player.a, player.braking);
   ctx.globalAlpha = 1;
 
-  for (const p of particles) {
+  if (bare) stage.smoke(particles);
+  else for (const p of particles) {
     ctx.globalAlpha = clamp(p.life / p.max, 0, 1) * 0.7;
     ctx.fillStyle = p.col;
     const s = Math.max(1, Math.round(p.size));
@@ -829,11 +865,11 @@ function render(dt) {
   for (const n of traffic.cars) lit.push({ x: n.x, y: n.y, a: n.a, front: 8, len: 50, k: 0.7 });
   Multi.lightCars(lit);
   Police.lightCars(lit);
-  Light.render(ctx, vw, vh, camX, camY, lit, (L) => {
+  if (!bare) Light.render(ctx, vw, vh, camX, camY, lit, (L) => {
     World.drawLights(L, camX, camY); Delivery.drawLights(L, camX, camY); Parcels.drawLights(L, camX, camY); Autoescola.drawLights(L, camX, camY); Signals.drawLights(L, camX, camY);
   });
-  Police.drawGlow();
-  if (Patrulha.sirenOn) {
+  if (!bare) Police.drawGlow();
+  if (Patrulha.sirenOn && !bare) {
     ctx.save(); ctx.translate(Math.round(player.x - camX), Math.round(player.y - camY)); ctx.rotate(player.a);
     const flip = Math.floor(time * 5) % 2;
     ctx.shadowBlur = 8;

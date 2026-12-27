@@ -36,7 +36,12 @@ export function streetProps(scene) {
       box(h.hx-.81*dx,15.65-1.65*i,h.hy-.81*dz, .24,1.3,1.4,c,phase===p,yaw);
     }
   }
-  return {pet,parcel,signal,begin(){parts.count=lamps.count=0;},finish(){
+  const plain=[parts.material,lamps.material];
+  return {pet,parcel,signal,
+    dress(real){
+      parts.material=real?real.realize(plain[0]):plain[0];lamps.material=real?real.realize(plain[1],{glow:7}):plain[1];
+      parts.castShadow=parts.receiveShadow=!!real;
+    },begin(){parts.count=lamps.count=0;},finish(){
     for(const batch of [parts,lamps]){
       batch.instanceMatrix.needsUpdate=true;if(batch.instanceColor)batch.instanceColor.needsUpdate=true;
     }

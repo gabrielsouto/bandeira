@@ -3,6 +3,8 @@ import { streetProps } from './street-props.js';
 import { makeCity } from './city-original.js';
 import { makeCity as makeTijuca } from './city-tijuca.js';
 import { vehicleModel, personModel, posePerson } from './fleet.js';
+import { createReal, LEVELS } from './real/index.js';
+import { realVehicle, realPerson, poseReal } from './real/vehicles.js';
 
 // A simulação em js/main.js continua dona de todos os estados do jogo.
 // O desenho de cada frame envia exatamente os atores escolhidos pela modalidade.
@@ -12,7 +14,9 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.6));
   const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(overhead?40:60,1,.45,5500);
   const day=new THREE.Color('#a9d8e6'),night=new THREE.Color('#16263e');
-  scene.background=day.clone();scene.fog=new THREE.Fog(day,420,2300);
+  // O cenário de sempre fica num grupo só; o modo realista (src/real) troca esse grupo pelo dele.
+  const legacy=new THREE.Group();scene.add(legacy);
+  const background=scene.background=day.clone(),fog=scene.fog=new THREE.Fog(day,420,2300);legacy.userData={background,fog};
   const ambient=new THREE.HemisphereLight('#fffae6','#9fabb4',1.6);
   const sun=new THREE.DirectionalLight('#ffe2ab',2.05);
   sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
@@ -22,9 +26,9 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     sun.shadow.camera.updateProjectionMatrix();
   }
   setReach();sun.shadow.bias=-.00016;sun.shadow.normalBias=.16;
-  scene.add(sun,sun.target,ambient);
+  legacy.add(sun,sun.target,ambient);
   const props=streetProps(scene);
-  const town=(city.geo?makeTijuca:makeCity)(scene,city,atlas,surface,lamps);
+  const town=(city.geo?makeTijuca:makeCity)(legacy,city,atlas,surface,lamps);
   const landingZone=new THREE.Group();
   const ringMaterial=new THREE.MeshBasicMaterial({color:'#ffda42',side:THREE.DoubleSide});
   const ring=new THREE.Mesh(new THREE.RingGeometry(.91,1,64).rotateX(-Math.PI/2),ringMaterial);
@@ -44,7 +48,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
       #include <colorspace_fragment>
     }`
   }));
-  scene.add(sky);
+  legacy.add(sky);
   const skyBand=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshLambertMaterial({color:'#789e91',flatShading:true}),64);
   const dummy=new THREE.Object3D();
   for(let i=0;i<64;i++){
@@ -52,11 +56,12 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     dummy.position.set(atlas.width/2+r*Math.cos(a),-49,atlas.height/2+r*Math.sin(a));
     dummy.scale.set(265,140+80*Math.sin(i*4),300);dummy.rotation.y=i;dummy.updateMatrix();skyBand.setMatrixAt(i,dummy.matrix);
   }
-  if(!city.geo)scene.add(skyBand);
+  if(!city.geo)legacy.add(skyBand);
   const announcer=document.createElement('canvas');
   announcer.className='world-labels';canvas.after(announcer);
   const ui=announcer.getContext('2d');
-  const point=new THREE.Vector3(), pools=new Map(), people=[];
+  const point=new THREE.Vector3(), pools=new Map(), people={plain:[],real:[]};
+  let real=null,realistic=false,smoothSpeed=0;
   let usedPeople=0,frame=null,heading=0,prevX=NaN,prevZ=NaN,lastDark=-1,width=0,height=0;
   function resize(){
     width=innerWidth;height=innerHeight;renderer.setSize(width,height,false);
@@ -64,7 +69,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
   }
   function begin(state){
     if(width!==innerWidth||height!==innerHeight)resize();
-    frame=state;usedPeople=0;props.begin();
+    frame=state;usedPeople=0;props.begin();if(real)real.begin(state);
     for(const pool of pools.values())pool.used=0;
     const p=state.player, jumped=!Number.isFinite(prevX)||Math.hypot(p.x-prevX,p.y-prevZ)>36;
     const da=Math.atan2(Math.sin(p.a-heading),Math.cos(p.a-heading));
@@ -85,10 +90,17 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
       // Conserve o helicóptero e a zona de toque no quadro, inclusive ao passar do H.
       const approach=state.landing?1-THREE.MathUtils.smoothstep(state.landing.distance,14,115):0;
       const back=(state.walking?30:45)+approach*30;
-      camera.position.set(p.x-back*fx-3*fz,air+10+back*.29+approach*33,p.y-back*fz+3*fx);
-      town.clearSight(p.x,p.y,camera.position,air+4,true);
+      let lag=0,sway=0,bob=0;
+      if(realistic&&real.level>=8){
+        // peso: a câmera fica para trás quando o veículo arranca e treme de leve em alta velocidade
+        const speed=Math.hypot(p.vx||0,p.vy||0);smoothSpeed=jumped?speed:smoothSpeed+(speed-smoothSpeed)*(1-Math.exp(-Math.max(0,state.dt)*2.6));
+        lag=THREE.MathUtils.clamp((speed-smoothSpeed)*.11,-5,9);const k=Math.max(0,speed-70)*.0009,t=state.time;
+        sway=k*(Math.sin(t*31)+.6*Math.sin(t*53+1));bob=k*(Math.sin(t*37+2)+.6*Math.sin(t*61));
+      }
+      camera.position.set(p.x-(back+lag)*fx-(3+sway)*fz,air+10+back*.29+approach*33+bob,p.y-(back+lag)*fz+(3+sway)*fx);
+      if(realistic&&real.level)real.clearSight(p.x,p.y,camera.position);else town.clearSight(p.x,p.y,camera.position,air+4,true);
       const lookAhead=(state.walking?15:25)*(1-approach);
-      const roof=state.landing?town.height(state.landing.pad.x,state.landing.pad.y):air;
+      const roof=state.landing?height_(state.landing.pad.x,state.landing.pad.y):air;
       camera.lookAt(p.x+lookAhead*fx,air+(state.walking?4:6.3)-approach*(air-roof)*.48,p.y+lookAhead*fz);
     }
     sky.position.copy(camera.position);sky.material.uniforms.dark.value=state.dark;
@@ -98,13 +110,13 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     if(state.landing)drawLanding(state.landing);
     if(lastDark!==state.dark){
       sun.shadow.autoUpdate=state.dark<.99;
-      lastDark=state.dark;scene.background.copy(day).lerp(night,state.dark);scene.fog.color.copy(scene.background);
+      lastDark=state.dark;background.copy(day).lerp(night,state.dark);fog.color.copy(background);
       sun.intensity=2.05-1.77*state.dark;ambient.intensity=1.4-.88*state.dark;
     }
   }
   function drawLanding(guide){
     const {pad,radius,inside,stopped}=guide;
-    const roof=town.height(pad.x,pad.y)+.55;
+    const roof=height_(pad.x,pad.y)+.55;
     const tint=inside&&stopped?'#65f5a7':'#ffda42';
     ringMaterial.color.set(tint);column.material.color.set(tint);
     landingZone.position.set(pad.x,roof,pad.y);
@@ -147,10 +159,24 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
   }
   function vehicle(spr,x,z,a,brake,isPlayer,isPolice,alpha){
     if(Math.hypot(x-frame.player.x,z-frame.player.y)>(overhead?650:1050))return;
-    const key=[spr.body,spr.art,spr.bag,isPolice,alpha<1].join(':');
+    const lifelike=realistic&&real.level>0;
+    const simple=lifelike&&!isPlayer&&Math.hypot(x-frame.player.x,z-frame.player.y)>150;
+    const key=[spr.body,spr.art,spr.bag,isPolice,alpha<1,lifelike,simple].join(':');
     if(!pools.has(key))pools.set(key,{used:0,models:[]});
     const pool=pools.get(key);
     let model=pool.models[pool.used++];
+    if(lifelike){
+      if(!model){model=realVehicle(spr,isPolice,alpha<1,simple);scene.add(model);pool.models.push(model);}
+      const air=isPlayer?frame.flightHeight:0,rotor=model.getObjectByName('rotor'),flags=model.userData;
+      if(alpha<1)flags.shell.material.opacity=alpha;
+      if(rotor)rotor.rotation.y=frame.flying?frame.time*28:0;
+      const lamps=isPolice||spr.art==='viatura'?isPolice||frame.siren:null;
+      if(lamps!==null)flags.flags.uSiren.value=lamps?1+Math.floor(frame.time*8)%2:0;
+      model.visible=true;model.position.set(x,.02+air,z);model.rotation.y=-a;
+      real.car(model,x,z,a,{player:isPlayer,brake,air,dt:frame.dt,far:Math.hypot(x-frame.player.x,z-frame.player.y),length:spr.img.width,width:spr.img.height,
+        slim:spr.art==='moto'||spr.art==='bike',boat:spr.art==='barca'});
+      return;
+    }
     if(!model){
       model=vehicleModel(spr,isPolice);
       model.traverse(part=>{if(part.isMesh)part.castShadow=true;});
@@ -179,10 +205,17 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     model.position.set(x,.34+(isPlayer?frame.flightHeight:0),z);model.rotation.y=-a;
   }
   function person(x,z,shirt,hair,anim,wave){
-    let model=people[usedPeople++];
-    if(!model){model=personModel();people.push(model);scene.add(model);}
-    posePerson(model,shirt,hair,anim,wave);model.visible=true;model.position.set(x,.38,z);
+    const lifelike=realistic&&real.level>0,list=lifelike?people.real:people.plain;
+    let model=list[usedPeople++];
+    if(!model){model=lifelike?realPerson():personModel();list.push(model);scene.add(model);}
+    (lifelike?poseReal:posePerson)(model,shirt,hair,anim,wave);model.visible=true;model.position.set(x,.38,z);
     model.rotation.y=overhead?0:Math.PI/2-heading;
+    if(lifelike){model.rotation.y=walkway(model,x,z);real.ground(x,z,0,4.4,4.4);}
+  }
+  // no modo realista as pessoas olham para onde andam, não para a câmera
+  function walkway(model,x,z){
+    const m=model.userData,dx=x-(m.x??x),dz=z-(m.z??z),d=Math.hypot(dx,dz);
+    if(d>.02&&d<6)m.turn=Math.atan2(dx,dz);m.x=x;m.z=z;return m.turn??(x*7+z)%6.28;
   }
   function textAt(text,x,y,color,size=14){
     ui.font='bold '+size+'px monospace';ui.textAlign='center';
@@ -202,12 +235,34 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     ui.rotate(a);ui.imageSmoothingEnabled=false;ui.drawImage(icon,-9,-9,18,18);ui.restore();
   }
   function finish(x,z){
-    town.sync(x,z,frame.dark);
+    const lifelike=realistic&&real.level>0;
+    if(!lifelike)town.sync(x,z,frame.dark);
     for(const pool of pools.values())for(let i=pool.used;i<pool.models.length;i++)pool.models[i].visible=false;
-    for(let i=usedPeople;i<people.length;i++)people[i].visible=false;
-    props.finish();renderer.render(scene,camera);frame=null;
+    for(const list of [people.plain,people.real])for(let i=(list===people.real)===lifelike?usedPeople:0;i<list.length;i++)list[i].visible=false;
+    props.finish();
+    if(lifelike){const p=frame.player;real.render(Object.assign(frame,{vx:p.vx,vz:p.vy}),x,z);}
+    else{renderer.setRenderTarget(null);renderer.render(scene,camera);}
+    frame=null;
   }
-  return {setOverhead(value){overhead=value;camera.fov=value?40:60;camera.updateProjectionMatrix();setReach();},begin,finish,vehicle,person,props,direction,worldText,announcement:t=>textAt(t,width/2,height*.42,'#ffd23f',42),height:town.height,
+  // ---------- modo realista ----------
+  const height_=(x,z)=>realistic&&real.level?real.height(x,z):town.height(x,z);
+  let level=9;
+  function setRealistic(on){
+    if(on&&!real)real=createReal({renderer,scene,camera,legacy,city,atlas,surface,lamps,fixtures:town.fixtures});
+    realistic=on;if(real)setLevel(level,false);
+  }
+  function setLevel(n,keep=true){
+    if(keep)level=n;
+    if(!real)return;
+    real.setLevel(realistic?n:0);props.dress(realistic&&n>0?real:null);
+    landingZone.userData.effect=true;
+    // o resultado do modo realista já sai suavizado e em tamanho próprio
+    renderer.setPixelRatio(realistic&&n>0?Math.min(window.devicePixelRatio,1.25):Math.min(window.devicePixelRatio,1.6));width=0;lastDark=-1;
+  }
+  return {LEVELS,setRealistic,setLevel,smoke:list=>{if(realistic)real.smoke(list);},stats:()=>real?.stats(),
+    get level(){return realistic?level:0;},get bare(){return realistic&&level>0;},get fps(){return real?.fps||0;},get struggling(){return !!real?.struggling;},
+    // no realista os prédios da cidade original são mais altos: o helicóptero voa acima deles
+    get cruise(){return realistic&&level>0&&!city.geo?150:0;},setOverhead(value){overhead=value;camera.fov=value?40:60;camera.updateProjectionMatrix();setReach();},begin,finish,vehicle,person,props,direction,worldText,announcement:t=>textAt(t,width/2,height*.42,'#ffd23f',42),height:height_,
     floatText:(text,x,z,color)=>worldText(text,x,z,color,15),
     show(on){canvas.hidden=announcer.hidden=!on;}};
 }

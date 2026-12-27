@@ -184,7 +184,8 @@ function roadMarkings(scene,graph){
   g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
   g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
   const material=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
-  scene.add(new THREE.Mesh(g,material));
+  g.computeVertexNormals();
+  const mesh=new THREE.Mesh(g,material);mesh.userData={keep:true,roads:true};scene.add(mesh);
   return material;
 }
 
@@ -230,6 +231,7 @@ function streetFurniture(group,city,geometry){
   batch(.14,5.8,.14,2.9,0,'#59665f');
   batch(.12,.12,1.45,5.77,.66,'#64706b');
   batch(.45,.16,.77,5.7,1.35,'#d9cfb2');
+  return fixtures;
 }
 
 export function makeCity(scene, city, atlas, frame, lamps) {
@@ -274,7 +276,7 @@ export function makeCity(scene, city, atlas, frame, lamps) {
   const localGroup=new THREE.Group();
   localGroup.position.set(-city.originX*city.geoScale,0,-city.originZ*city.geoScale);
   localGroup.scale.setScalar(city.geoScale);scene.add(localGroup);
-  streetFurniture(localGroup,city,geometry);
+  const fixtures=streetFurniture(localGroup,city,geometry);
   applyLandmarks(localGroup,city.geo,city.addObstacle);
 
   let fw=frame.width,fh=frame.height,places=city.places.length;
@@ -312,5 +314,5 @@ export function makeCity(scene, city, atlas, frame, lamps) {
     if(i<0||j<0||i>=city.W||j>=city.H)return 0;
     return geometry.at(x,z)?.h ?? city.heightMap?.[j*city.W+i] ?? 0;
   }
-  return {sync,clearSight,height};
+  return {sync,clearSight,height,fixtures};
 }

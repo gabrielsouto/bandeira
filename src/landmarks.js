@@ -141,7 +141,7 @@ function entranceScreen(parts,left,right,z) {
 }
 
 function putModel(scene,mesh,stop,frame,name) {
-  mesh.name=name;mesh.rotation.y=frame.angle;mesh.position.set(stop.x,0,stop.z);scene.add(mesh);
+  mesh.name=name;mesh.userData.keep=true;mesh.rotation.y=frame.angle;mesh.position.set(stop.x,0,stop.z);scene.add(mesh);
 }
 
 export function applyLandmarks(scene,data,addObstacle) {
