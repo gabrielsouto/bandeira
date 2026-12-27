@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import {mkdirSync} from 'node:fs';
 
 const args={cidade:'original',camera:'real',niveis:'0,1,2,3,4,5,6,7,8,9',saida:'capturas',quadros:4,largura:1280,altura:720,
-  hora:12,semente:7,modalidade:'taxi',velocidade:0,url:'http://127.0.0.1:4170/',nome:'',painel:1,x:'',y:'',a:''};
+  hora:12,chuva:0,semente:7,modalidade:'taxi',velocidade:0,url:'http://127.0.0.1:4170/',nome:'',painel:1,x:'',y:'',a:''};
 for(let i=2;i<process.argv.length;i+=2){
   const key=process.argv[i].replace(/^--/,'');
   if(!(key in args)||process.argv[i+1]===undefined){console.error('Opções: '+Object.keys(args).map(k=>'--'+k).join(' '));process.exit(1);}
@@ -26,7 +26,7 @@ await page.addInitScript(seed=>{
   window.avancar=(n,ms=1000/60)=>{while(n--){now+=ms;const run=queue;queue=[];for(const f of run)f(now);}};
 },+args.semente);
 await page.route(/fonts\.(googleapis|gstatic)\.com/,r=>r.abort());
-await page.goto(`${args.url}?cidade=${args.cidade}&camera=${args.camera}&hora=${args.hora}`);
+await page.goto(`${args.url}?cidade=${args.cidade}&camera=${args.camera}&hora=${args.hora}&chuva=${args.chuva}`);
 await page.waitForFunction(()=>!document.getElementById('startbtn').disabled,null,{timeout:120000,polling:100});
 mkdirSync(args.saida,{recursive:true});
 await page.evaluate(({job,x,y,a,v,painel})=>{
@@ -43,8 +43,10 @@ await page.evaluate(({job,x,y,a,v,painel})=>{
 },{job:args.modalidade,x:args.x,y:args.y,a:args.a,v:+args.velocidade,painel:args.painel});
 for(const level of String(args.niveis).split(',')){
   const start=Date.now();
+  await page.evaluate(level=>{if(stage.setLevel){stage.sharp?.();setLevel(level,false);}},+level);
+  // os efeitos são preparados aos poucos, fora do relógio do jogo
+  await page.waitForFunction(()=>{stage.sharp?.();return !stage.busy;},null,{timeout:120000,polling:100});
   const info=await page.evaluate(({level,n})=>{
-    setLevel(+level,false);
     sortear();time=100;
     const {x,y}=player;while(n--){time+=1/60;player.x=x-player.vx*n/60;player.y=y-player.vy*n/60;avancar(1);}
     player.x=x;player.y=y;

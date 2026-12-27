@@ -249,8 +249,9 @@ const GROUND_BODY=`
     #else
       float flat_=road+pave*.7+other*.6;
     #endif
-    puddle=smoothstep(.475,.555,n0+near*road*.085-pave*.05)*flat_;
-    float damp=flat_*.9+green*.4;
+    // a poça cresce e encolhe com a água no chão
+    float dry=(1.-uWet)*.2;puddle=smoothstep(.475+dry,.555+dry,n0+near*road*.085-pave*.05)*flat_*smoothstep(0.,.15,uWet);
+    float damp=(flat_*.9+green*.4)*uWet;
     col*=mix(1.,.42,max(damp,puddle)*(1.-water));
     rough=mix(rough,.34,damp);rough=mix(rough,.05,puddle);
     N=normalize(mix(N,vec3(0.,1.,0.),puddle*.96));
@@ -271,7 +272,7 @@ const GROUND_BODY=`
       push_+=normalize(f-c+1e-4)*ring;
     }
     float close=smoothstep(170.,30.,distance(vWP,cameraPosition));
-    N=normalize(N+vec3(push_.x,0.,push_.y)*.3*close*max(puddle,.25+water*.5));
+    N=normalize(N+vec3(push_.x,0.,push_.y)*.3*close*uRain*max(puddle,.25+water*.5));
   }
   #ifndef ROOF
   #ifndef MARKING
@@ -531,6 +532,7 @@ export function createCity(scene,city,atlas,surface,lamps,fixtures,mirror){
       t.needsUpdate=true;ground.uRegion.value.set(ox,oz,surface.width,surface.height);
       parts.update(x,z);
     },
+    posts:(x,z)=>sites.filter(p=>Math.abs(p[0]-x)<24&&Math.abs(p[1]-z)<24),
     height:(x,z)=>buildings.at(x,z)?.h??0,
     // A câmera chega mais perto em vez de atravessar um prédio.
     clearSight(x,z,eye){

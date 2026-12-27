@@ -25,6 +25,14 @@ const canvas = $('game'), ctx = canvas.getContext('2d');
 // A realista é a de trás com a cidade refeita por src/real, em níveis de 0 a 9.
 const CAMERAS = { pixel: 'Pixel 2D', cima: '3D de cima', atras: '3D atrás', real: '3D realista' };
 let camera = new URLSearchParams(location.search).get('camera') || Partida.pref('camera');
+// Se o modo realista estava em teste quando a página fechou, o aparelho pode ter travado: não insiste.
+const realCrash = parseInt(Partida.pref('realteste') || '0', 10);
+if (realCrash) {
+  if (camera === 'real') { camera = 'atras'; Partida.setPref('camera', camera); }
+  Partida.setPref('realteste', '0');
+  Partida.setPref('realteto', Math.max(1, realCrash - 1));
+  Partida.setPref('realnivel', 'auto');
+}
 if (!CAMERAS[camera]) camera = 'atras';
 let overhead = camera === 'cima';
 let drawing3D = false;
@@ -131,6 +139,8 @@ const particles = [], floaters = [];
 // ?hora=22 começa o solo nessa hora (para testar a noite)
 const askedHour = +new URLSearchParams(location.search).get('hora');
 let mode = 'title', time = 0, saveT = 5, prevWheels = null;
+const askedRain = new URLSearchParams(location.search).get('chuva');
+if (askedRain !== null && askedRain !== '') Clima.forced = clamp(+askedRain || 0, 0, 1);
 let gameMin = askedHour ? clamp(askedHour, 0, 23.99) * 60 : Number.isFinite(S.clock) ? S.clock : 7 * 60;
 
 function clockStr(min = gameMin) {
@@ -297,7 +307,7 @@ function jobHello(tips) {
 $('jobbtn').addEventListener('click', () => { if (canDrive()) Garagem.jobsMenu(); });
 $('citybtn').addEventListener('click', () => { if (canDrive()) Partida.cityMenu(); });
 $('camerabtn').addEventListener('click', nextCamera);
-$('nivel').addEventListener('click', () => { setLevel((level + 1) % 10); $('nivel').blur(); });
+$('nivel').addEventListener('click', () => { setLevel(level === 'auto' ? 0 : level === 9 ? 'auto' : level + 1); $('nivel').blur(); });
 $('startbtn').addEventListener('click', startGame);
 
 // ---------- escolha do veículo (tela inicial) ----------
@@ -642,7 +652,7 @@ function driveRoad(inp, dt, m) {
   // batida em outro jogador conta metade (ninguém controla o carro do outro)
   // viaturas e rivais empurram antes, para a colisão com o cenário ter a palavra final (nada de ser empurrado para dentro da água)
   const pushed = Math.max(Multi.collide(player) * 0.5, Police.collide(player));
-  const imp = Math.max(collidePlayer(player, city, traffic.cars, m.wallSlide), pushed);
+  const imp = Math.max(collidePlayer(player, city, traffic.cars, m.wallSlide, stage.posts?.(player.x, player.y)), pushed);
   if (imp > 35) {
     Care.onImpact(imp); activeJob().onImpact(imp);
     Sfx.crash(clamp(imp / 220, 0.15, 1));
@@ -758,25 +768,49 @@ function nextCamera() {
   if (camera !== before) { Partida.setPref('camera', camera); if (mode === 'play') toast('Câmera: ' + CAMERAS[camera]); }
 }
 // ---------- níveis do modo realista ----------
-let level = parseInt(new URLSearchParams(location.search).get('nivel') || Partida.pref('nivel') || '9', 10);
-if (!(level >= 0 && level <= 9)) level = 9;
+// 'auto' começa no nível 1 e sobe enquanto o aparelho aguenta; um número fica fixo.
+let level = parseLevel(new URLSearchParams(location.search).get('nivel') || Partida.pref('realnivel'));
+function parseLevel(value) { return /^[0-9]$/.test(value) ? +value : 'auto'; }
 function setLevel(n, tell = true) {
   level = n;
-  Partida.setPref('nivel', n);
+  Partida.setPref('realnivel', n);
+  if (n !== 'auto') Partida.setPref('realteto', 9);
   showLevel();
-  if (tell) toast('Nível ' + n + ': ' + stage.LEVELS[n]);
-  warnedSlow = false;
+  if (tell) toast(n === 'auto' ? 'Nível automático: sobe enquanto o aparelho aguentar.' : 'Nível ' + n + ': ' + stage.LEVELS[n]);
 }
 function showLevel() {
   const on = camera === 'real' && !!scene3D;
-  if (on) scene3D.setLevel(level);
+  if (on && level === 'auto') scene3D.setAuto(parseInt(Partida.pref('realteto') || '9', 10));
+  else if (on) scene3D.setLevel(level);
   $('nivel').classList.toggle('hidden', !on);
-  if (on) $('nivelnome').textContent = level + ' · ' + scene3D.LEVELS[level];
+  if (on) levelLabel();
 }
-let fpsT = 0, warnedSlow = false;
+function levelLabel() {
+  const n = scene3D.level;
+  $('nivelnome').textContent = (scene3D.auto ? 'Auto · ' : '') + n + ' · ' + scene3D.LEVELS[n];
+  $('nivelfps').textContent = scene3D.busy ? 'preparando…' : Math.round(scene3D.fps) + ' fps';
+}
+let fpsT = 0, realTest = 0;
+// Fechar a página com o jogo respondendo não é travamento.
+addEventListener('pagehide', () => { if (realTest && performance.now() - last < 1500) Partida.setPref('realteste', 0); });
+// Acompanha o modo realista: avisa quando baixa o nível e sai dele se o aparelho não aguentar.
+function watchReal(dt) {
+  const test = camera === 'real' && scene3D.trying ? scene3D.level : 0;
+  if (test !== realTest) { realTest = test; Partida.setPref('realteste', test); }
+  if (camera !== 'real') return;
+  if (scene3D.gaveUp) {
+    setCamera('atras'); Partida.setPref('camera', camera); watchReal(0);
+    toast('O 3D realista ficou pesado para este aparelho. Voltei para o 3D atrás.', 'warn');
+    return;
+  }
+  if (scene3D.dropped) {
+    if (scene3D.auto) { level = 'auto'; Partida.setPref('realnivel', level); Partida.setPref('realteto', scene3D.level); }
+    if (mode === 'play') toast(scene3D.auto ? 'Baixei o visual para o nível ' + scene3D.level + ', que este aparelho aguenta melhor.' : 'Este nível está pesado para o aparelho. Aperte um número menor.', 'warn');
+  }
+  if ((fpsT -= dt) < 0) { fpsT = 0.5; levelLabel(); }
+}
 function render(dt) {
-  if (camera === 'real' && (fpsT -= dt) < 0) { fpsT = 0.5; $('nivelfps').textContent = Math.round(stage.fps) + ' fps'; }
-  if (stage.struggling && !warnedSlow && mode === 'play') { warnedSlow = true; toast('O modo realista está pesado para este aparelho. Aperte um número menor ou F2 para trocar de câmera.', 'warn'); }
+  watchReal(dt);
   const vw = view.w, vh = view.h;
   let cx = cam.x - vw / 2, cy = cam.y - vh / 2;
   if (shake > 0) { cx += R.f(-shake, shake); cy += R.f(-shake, shake); }
@@ -790,7 +824,7 @@ function render(dt) {
   const roofHeight = Veh.job === 'aereo' ? stage.height(player.x, player.y) + 1 : 0;
   const flightHeight = landing ? lerp(stage.cruise || TaxiAereo.cruiseHeight, roofHeight, landing.progress) : roofHeight;
   stage.begin({ player, focus: cam, flightHeight, flying, landing, walking: Veh.job === 'passeador',
-    siren: Patrulha.sirenOn, time, dt, dark: Light.darkness(gameMin) / NIGHT_MAX });
+    siren: Patrulha.sirenOn, time, dt, dark: Light.darkness(gameMin) / NIGHT_MAX, rain: Clima.rain(gameMin), wet: Clima.wet(gameMin) });
   drawing3D = camera !== 'pixel';
   // O modo realista tem chão e noite próprios: aqui ficam só as marcações do jogo, sobre fundo transparente.
   const bare = stage.bare;
@@ -910,6 +944,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 setCamera(camera);
+if (realCrash) toast('O 3D realista não terminou de abrir da última vez. Voltei para o 3D atrás; ao tentar de novo, ele começa mais leve.', 'warn');
 
 // ---------- tela inicial: cidade, câmera e partida salva ----------
 function choices(id, options, current, pick) {

@@ -3,7 +3,7 @@ import { U } from './materials.js';
 
 // O céu também ilumina: ele é desenhado num cubo pequeno e vira o mapa de ambiente dos materiais.
 const SKY=`
-  uniform float uDusk,uNight,uTime,uStreet;uniform vec3 uSunDir,uFogColor;varying vec3 vDir;
+  uniform float uDusk,uNight,uRain,uTime,uStreet,uPbr;uniform vec3 uSunDir,uFogColor;varying vec3 vDir;
   uniform highp sampler2DArray uTexA;
   float h2(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
   void main(){
@@ -13,11 +13,15 @@ const SKY=`
     dusk+=vec3(.9,.28,.10)*west*exp(-up*11.)*.5;
     vec3 night=mix(vec3(.075,.058,.050),vec3(.010,.015,.028),smoothstep(0.,.5,up));
     vec2 q=d.xz/(up+.12);float n=texture(uTexA,vec3(q*.045+uTime*.0006,6.)).r*.65+texture(uTexA,vec3(q*.11-uTime*.0009,6.)).g*.35;
-    float clouds=smoothstep(.42,.72,n)*smoothstep(.02,.2,up);
-    day=mix(day,vec3(.83,.86,.88),clouds*.75);
+    // com chuva o céu fecha
+    float clouds=smoothstep(.42-.42*uRain,.72-.30*uRain,n)*smoothstep(.02,.2,up);
+    day=mix(day,vec3(.50,.54,.57),uRain*.85);dusk=mix(dusk,vec3(dot(dusk,vec3(.33))),uRain*.6);
+    day=mix(day,mix(vec3(.83,.86,.88),vec3(.36,.39,.42)*(.7+.6*n),uRain),clouds*.75);
     dusk=mix(dusk,mix(vec3(.10,.11,.17),vec3(.85,.36,.20),west*.8)*(.6+.6*n),clouds*.8);
     night=mix(night,vec3(.050,.042,.042),clouds*.8);
     vec3 c=mix(mix(day,dusk,uDusk),night,uNight);
+    // a exposição do dia sobe com os materiais; o céu visível desconta isso para não estourar
+    if(uStreet<.5)c*=mix(1.,mix(.52,1.,max(uNight,uDusk)),uPbr);
     c=mix(c,uFogColor,exp(-up*16.)*.85);
     if(d.y<0.)c=mix(c,uFogColor*.5,smoothstep(0.,-.2,d.y));
     if(uStreet>0.){
@@ -35,12 +39,16 @@ const SKY=`
     gl_FragColor=vec4(c,0.);
   }`;
 export function createSky(renderer,scene){
-  const uniforms={uDusk:U.uDusk,uNight:U.uNight,uTime:U.uTime,uFogColor:U.uFogColor,uTexA:U.uTexA,uSunDir:{value:new THREE.Vector3(-1,.25,-.45).normalize()},uStreet:{value:0}};
+  const uniforms={uDusk:U.uDusk,uNight:U.uNight,uRain:U.uRain,uPbr:U.uPbr,uTime:U.uTime,uFogColor:U.uFogColor,uTexA:U.uTexA,uSunDir:{value:new THREE.Vector3(-1,.25,-.45).normalize()},uStreet:{value:0}};
   const make=street=>new THREE.Mesh(new THREE.SphereGeometry(street?50:4200,32,20),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,uniforms:{...uniforms,uStreet:{value:street}},
     vertexShader:'varying vec3 vDir;void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',fragmentShader:SKY}));
   const dome=make(0);dome.frustumCulled=false;dome.renderOrder=-10;scene.add(dome);
   const inner=new THREE.Scene();inner.add(make(1));
-  const pmrem=new THREE.PMREMGenerator(renderer),maps=new Map();
+  const pmrem=new THREE.PMREMGenerator(renderer);let key='',map=null;
   return {dome,sunDirection:uniforms.uSunDir.value,
-    environment(key){if(!maps.has(key))maps.set(key,pmrem.fromScene(inner,0,.1,100).texture);return maps.get(key);}};
+    // refeito só quando a hora ou o tempo mudam o bastante para se notar
+    environment(state){
+      if(state!==key||!map){const old=map;map=pmrem.fromScene(inner,0,.1,100);key=state;old?.dispose();}
+      return map.texture;
+    }};
 }

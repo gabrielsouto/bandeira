@@ -5,24 +5,25 @@ import { createCity } from './city.js';
 import { createSky } from './sky.js';
 import { createWeather, COVER } from './weather.js';
 import { createPipeline, BLUR_CARS } from './pipeline.js';
+import { createPace } from './pace.js';
 
 // Modo realista. Todo efeito fica atrás de um número só, o nível, de 0 (o 3D de sempre) a 9.
-export const LEVELS=['Visual original','Cidade detalhada','Materiais','Luz do entardecer','Oclusão','Chão molhado','Noite acesa','Luz no ar','Chuva e velocidade','Cinema'];
+export const LEVELS=['Visual original','Cidade detalhada','Materiais','Sombras e neblina','Oclusão','Reflexos no chão','Noite acesa','Luz no ar','Respingos e velocidade','Cinema'];
 const LOOKS={
-  day:{sun:'#ffe6bd',power:3.1,way:[-1,.68,-.45],env:1.25,fog:'#c3d0d3',density:.00045,fall:.004,exposure:1.0,bloom:0},
-  dusk:{sun:'#ff8a42',power:3.4,way:[-1,.30,-.45],env:1.6,fog:'#5a5366',density:.00105,fall:.012,exposure:1.65,bloom:0},
-  night:{sun:'#7f9bd6',power:.10,way:[-.5,.8,.4],env:.85,fog:'#17120f',density:.00135,fall:.010,exposure:1.25,bloom:.15}
+  day:{sun:'#ffe6bd',power:3.3,way:[-1,1.25,-.45],env:1.55,fog:'#c3d0d3',density:.00045,fall:.004,exposure:1.0,bloom:0},
+  dusk:{sun:'#ff8a42',power:3.4,way:[-1,.30,-.45],env:1.6,fog:'#5a5366',density:.00105,fall:.012,exposure:1.85,bloom:0},
+  night:{sun:'#7f9bd6',power:.10,way:[-.5,.8,.4],env:.85,fog:'#3b281a',density:.0016,fall:.010,exposure:1.25,bloom:.15}
 };
 
 export function createReal({renderer,scene,camera,legacy,city,atlas,surface,lamps,fixtures}){
-  prepareTextures(renderer);
   const csm=new CSM({camera,parent:scene,cascades:3,maxFar:720,mode:'practical',shadowMapSize:1536,shadowBias:-.0004,lightFar:1500,lightMargin:420,lightIntensity:1});
   csm.lights.forEach(l=>{l.visible=false;l.shadow.normalBias=.35;});
   useShadows(csm);
   const pipeline=createPipeline(renderer),sky=createSky(renderer,scene),weather=createWeather(scene);
   const mirrorUniforms={uMirrorMap:{value:pipeline.mirror.texture},uMirrorMatrix:{value:new THREE.Matrix4()},uMirror:{value:0}};
   const town=createCity(scene,city,atlas,surface,lamps,fixtures,mirrorUniforms);
-  let level=0,look=LOOKS.day,scale=1,limit=1,slow=0,quick=0,fps=60,cars=[],stock=[],particles=null,legacyCount=-1,lastFrame=0,warm=0,struggling=0;
+  const pace=createPace();
+  let allShadows=true,level=0,fps=60,cars=[],particles=null,legacyCount=-1;
 
   // ---------- sombra de contato ----------
   const contact=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),new THREE.ShaderMaterial({...COVER,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-4,
@@ -46,26 +47,95 @@ export function createReal({renderer,scene,camera,legacy,city,atlas,surface,lamp
       const s=swap.get(o),keep=o.userData.keep||(o.isSprite&&city.geo);
       if(level===0){o.visible=s.visible;if(o.material)o.material=s.material;return;}
       o.visible=!!keep;if(!keep)return;
-      if(o.isSprite){s.real??=Object.assign(s.material.clone(),{color:new THREE.Color('#fff')});o.material=s.real;s.real.color.setScalar(level>=6?.32:level>=3?.5:.9);return;}
+      if(o.isSprite){s.real??=Object.assign(s.material.clone(),{color:new THREE.Color('#fff')});o.material=s.real;moodKey='';return;}
       if(o.userData.roads){o.material=town.marking;o.userData.floor=true;o.receiveShadow=true;return;}
       s.real??=Array.isArray(s.material)?s.material.map(m=>realize(m)):realize(s.material);o.material=s.real;o.receiveShadow=true;
     });
   }
+  // ---------- hora e tempo ----------
+  // A hora vem do relógio do jogo e a chuva também: dia, fim de tarde e noite se misturam aos poucos.
+  const mood={dusk:0,night:0,rain:0,wet:0},ease=THREE.MathUtils.smoothstep,lerp=THREE.MathUtils.lerp;
+  const TONES=Object.fromEntries(Object.entries(LOOKS).map(([k,l])=>[k,{sun:new THREE.Color(l.sun),fog:new THREE.Color(l.fog),way:new THREE.Vector3(...l.way).normalize()}]));
+  const GREY=new THREE.Color('#7d868b'),look={sun:new THREE.Color(),fog:new THREE.Color(),way:new THREE.Vector3()};
+  let shadowed=false,mirrored=false,moodKey='',seenAt=-1e9;
+  // `force` escolhe a montagem das luzes na hora de preparar os programas
+  function ambience(force){
+    const {dusk,night,rain,wet}=mood,n=level,on=n>0,grey=rain*(1-night);
+    for(const k of ['power','env','density','fall','exposure','bloom'])look[k]=lerp(lerp(LOOKS.day[k],LOOKS.dusk[k],dusk),LOOKS.night[k],night);
+    // os materiais com textura são mais escuros que as cores lisas do nível 1
+    if(n>=2)look.exposure*=1+(1-night)*(.75*(1-dusk)+.35*rain);
+    look.sun.copy(TONES.day.sun).lerp(TONES.dusk.sun,dusk);look.fog.copy(TONES.day.fog).lerp(TONES.dusk.fog,dusk).lerp(GREY,grey*.7*(1-dusk*.5)).lerp(TONES.night.fog,night);
+    if(n>=2)look.fog.multiplyScalar(1-.3*(1-dusk)*(1-night));
+    look.way.copy(TONES.day.way).lerp(TONES.dusk.way,dusk).normalize();look.density*=1+grey*1.4;look.night=night;look.env*=1-.2*grey;
+    // o sol apaga antes de a lua acender; de noite não há sombra de sol para calcular
+    look.power=lerp(LOOKS.day.power,LOOKS.dusk.power,dusk)*(1-ease(night,0,.85))*(1-.85*rain);
+    const moon=night>=.85;if(moon){look.sun.copy(TONES.night.sun);look.way.copy(TONES.night.way);look.power=LOOKS.night.power*ease(night,.85,1);}
+    shadowed=force??(n>=3&&!moon);
+    U.uLevel.value=n;U.uPbr.value=n>=2?1:0;U.uDusk.value=dusk;U.uNight.value=night;U.uWet.value=wet;U.uRain.value=rain;
+    U.uFogColor.value.copy(look.fog);U.uFogDensity.value=look.density;U.uFogFall.value=look.fall;
+    sky.sunDirection.copy(look.way);csm.lightDirection.copy(look.way).negate();
+    csm.lights.forEach((l,i)=>{l.visible=on&&(shadowed||i===0);l.castShadow=shadowed;l.color.copy(look.sun);l.intensity=look.power;});
+    if(!on)return;
+    const key=[Math.round(dusk*10),Math.round(night*10),Math.round(rain*4)].join();
+    scene.environment=sky.environment(key);scene.environmentIntensity=look.env;
+    if(key!==moodKey){moodKey=key;for(const s of swap.values())if(s.real?.isSpriteMaterial)s.real.color.setScalar(lerp(lerp(.9,.5,dusk),.32,night));}
+  }
+  function enter(n,force){
+    level=n;const on=n>0;town.root.visible=sky.dome.visible=contact.visible=on;
+    scene.fog=on?null:legacy.userData.fog;scene.background=on?null:legacy.userData.background;if(!on)scene.environment=null;
+    dress();ambience(force);if(!on)weather.update(0,0,[],null);
+  }
+  // o espelho do chão custa um desenho a mais da cidade: só quando há poça ou água por perto
+  function wantsMirror(x,z){
+    if(level<5)return false;if(mood.wet>.05)return true;
+    for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++)if(city.tileAtPx(x+i*60,z+j*60)===4)return true;
+    return false;
+  }
   function setLevel(n){
-    n=Math.max(0,Math.min(9,Math.round(n)||0));const before=level;level=n;
-    const key=n>=6?'night':n>=3?'dusk':'day';look=LOOKS[key];
-    U.uLevel.value=n;U.uPbr.value=n>=2?1:0;U.uDusk.value=n>=3?1:0;U.uWet.value=n>=5?1:0;U.uNight.value=n>=6?1:0;U.uRain.value=n>=8?1:0;
-    U.uFogColor.value.set(look.fog);U.uFogDensity.value=look.density;U.uFogFall.value=look.fall;
-    if(n>=7){U.uFogColor.value.set('#3b281a');U.uFogDensity.value=.0016;}
-    mirrorUniforms.uMirror.value=n>=5?1:0;
-    const on=n>0;town.root.visible=sky.dome.visible=contact.visible=on;
-    sky.sunDirection.set(...look.way).normalize();csm.lightDirection.set(...look.way).normalize().negate();
-    csm.lights.forEach((l,i)=>{l.visible=on&&(n<6||i===0);l.castShadow=n<6;l.color.set(look.sun);l.intensity=look.power;});
-    scene.environment=on?sky.environment(key):null;scene.environmentIntensity=look.env;
-    scene.fog=on?null:legacy.userData.fog;scene.background=on?null:legacy.userData.background;
-    dress();if(before!==n){pipeline.cut();warm=slow=quick=struggling=0;limit=1;}
-    if(!on)weather.update(0,0,[],null);
-    return n;
+    const before=level;enter(n);
+    if(before!==n){pipeline.cut();pace.rest();allShadows=true;}
+  }
+
+  // ---------- preparo ----------
+  // Compilar tudo de uma vez trava a tela (e, em alguns notebooks, o computador). Aqui os programas
+  // vão para a placa de um em um, enquanto o jogo continua desenhando o nível anterior.
+  const made=new Set(),done=new Set(),bench=new THREE.Scene(),card=new THREE.Mesh(new THREE.PlaneGeometry(2,2)),eye0=new THREE.Camera();
+  card.frustumCulled=false;bench.add(card);
+  const pause=ms=>new Promise(go=>setTimeout(go,ms));
+  async function ready(material){
+    if(made.has(material))return;
+    card.material=material;await into(null,()=>renderer.compileAsync(bench,eye0));made.add(material);
+  }
+  // o programa depende de onde se desenha: na tela ou num alvo intermediário
+  function into(target,work){const before=renderer.getRenderTarget();renderer.setRenderTarget(target);const result=work();renderer.setRenderTarget(before);return result;}
+  // com sombra de sol e sem ela são programas diferentes; do nível 3 em diante a hora do dia pede os dois
+  const families=n=>n>=3?[true,false]:[false];
+  function prepared(n){return n===0||done.has(n);}
+  async function prepare(n,current,extras){
+    await prepareTextures(renderer,ready);
+    for(const shade of families(n)){
+      if(done.has(shade))continue;
+      const kinds=new Map(),guests=extras();
+      const visit=o=>{
+        if(!o.isMesh&&!o.isSprite)return;
+        for(const m of [o.material].flat()){
+          // do cenário antigo só interessa o que continua em cena neste modo
+          if(!m.isShaderMaterial&&!o.isSprite&&!m.customProgramCacheKey().startsWith('real:'))continue;
+          const key=[m.customProgramCacheKey?.()||'',m.type,m.isShaderMaterial?m.uuid:'',!!m.map,m.vertexColors,m.flatShading,m.transparent,m.side,m.alphaTest,!!o.isInstancedMesh,!!o.instanceColor].join();
+          if(!kinds.has(key))kinds.set(key,o);
+        }
+      };
+      let was=level;enter(n,shade);scene.traverse(o=>{if(!legacy.getObjectById(o.id)||o.visible)visit(o);});guests.forEach(g=>g.traverse(visit));enter(was);
+      for(const o of kinds.values()){
+        if(!current())return false;
+        was=level;enter(n,shade);
+        const wait=into(pipeline.main,()=>renderer.compileAsync(o,camera,scene));
+        enter(was);await wait;await pause(0);
+      }
+      done.add(shade);
+    }
+    for(const m of pipeline.needs(n)){if(!current())return false;await ready(m);}
+    done.add(n);return true;
   }
 
   // ---------- quem está em cena ----------
@@ -73,16 +143,13 @@ export function createReal({renderer,scene,camera,legacy,city,atlas,surface,lamp
     cars=[];particles=null;contact.count=0;U.uTime.value=state.time%3600;
     if(level>0&&legacy.children.length!==legacyCount)dress();
     town.root.updateMatrixWorld();
-    // Resolução automática: baixa quando os quadros atrasam, sobe quando sobra.
-    // Conta pelo relógio: o jogo limita o próprio dt e esconderia um aparelho muito lento.
-    const now=performance.now(),dt=(now-lastFrame)/1000;lastFrame=now;if(!(dt>0)||dt>1.5)return;
-    // os primeiros segundos de cada nível não contam: a placa ainda está compilando
-    if((warm+=dt)<2){fps=1/dt;return;}
-    fps+=(1/dt-fps)*Math.min(1,dt*2.5);
-    slow=fps<31?slow+dt:0;quick=fps>54?quick+dt:0;
-    if(slow>1.2&&scale>.5){limit=Math.min(limit,scale);scale=Math.max(.5,scale*(fps<20?.72:.86));slow=0;}
-    struggling=scale<=.5&&fps<22?struggling+dt:0;
-    if(quick>5&&scale<limit*.95){scale=Math.min(limit*.95,scale*1.1);quick=0;}
+    const d=state.dark||0;mood.dusk=ease(d,0,.4);mood.night=ease(d,.45,1);mood.rain=state.rain||0;mood.wet=state.wet||0;
+    if(level>0){
+      ambience();const now=state.time;
+      if(Math.abs(now-seenAt)>.5){seenAt=now;mirrored=wantsMirror(state.player.x,state.player.y);}
+      mirrorUniforms.uMirror.value=mirrored?1:0;
+    }
+    fps=pace.tick();
   }
   function car(model,x,z,a,options){
     const memo=model.userData,dt=Math.max(options.dt,1e-3),jump=memo.x===undefined||Math.hypot(x-memo.x,z-memo.z)>40;
@@ -94,8 +161,8 @@ export function createReal({renderer,scene,camera,legacy,city,atlas,surface,lamp
   }
   function lights(player){
     const P=U.uBeamP.value,D=U.uBeamD.value,C=U.uBeamC.value;for(const p of P)p.w=0;
-    if(level<6)return;
-    const near=cars.filter(c=>!c.player&&c.far<330).sort((p,q)=>p.far-q.far).slice(0,3);
+    if(mood.night<=0)return;
+    const near=level<6?[]:cars.filter(c=>!c.player&&c.far<330).sort((p,q)=>p.far-q.far).slice(0,3);
     const head=(i,c,power)=>{const x=Math.cos(c.a),z=Math.sin(c.a),n=c.length/2;P[i].set(c.x+x*n,3.3+c.air,c.z+z*n,c.player?62:46);D[i].set(x*.995,-.085,z*.995,0).normalize();D[i].w=c.slim?.95:.89;C[i].set(1,.86,.62).multiplyScalar(power);};
     const tail=(i,c,power)=>{const x=Math.cos(c.a),z=Math.sin(c.a),n=c.length/2;P[i].set(c.x-x*n,3.2+c.air,c.z-z*n,15);D[i].set(-x,-.25,-z,0).normalize();D[i].w=.25;C[i].set(1,.05,.03).multiplyScalar(power*(c.brake?2.4:1));};
     const hero=cars.find(c=>c.player);
@@ -126,27 +193,29 @@ export function createReal({renderer,scene,camera,legacy,city,atlas,surface,lamp
     renderer.shadowMap.autoUpdate=auto;mirrorUniforms.uMirror.value=1;for(const o of hidden)o.visible=true;
   }
 
-  const buffer=new THREE.Vector2();
+  const buffer=new THREE.Vector2();let turn=0;
   function render(state,ox,oz,onlyAo){
     renderer.info.autoReset=false;renderer.info.reset();
     const p=state.player;town.sync(renderer,p.x,p.y,ox,oz);lights(p);
-    weather.wind.set(state.vx||0,0,state.vz||0);weather.update(level,Math.min(state.dt,.05),cars,particles);
+    weather.wind.set(state.vx||0,0,state.vz||0);weather.update(level,Math.min(state.dt,.05),cars,particles,mood.rain,mood.wet);
     contact.instanceMatrix.needsUpdate=true;
-    renderer.getDrawingBufferSize(buffer);const ratio=Math.min(1,1920/buffer.x)*scale;pipeline.resize(buffer.x*ratio,buffer.y*ratio);
+    renderer.getDrawingBufferSize(buffer);const ratio=Math.min(1,1920/buffer.x)*pace.scale;pipeline.resize(buffer.x*ratio,buffer.y*ratio,pace.scale>=.85?4:2);
     const list=cars.filter(c=>!c.player).sort((a,b)=>a.far-b.far);
     for(let i=0;i<BLUR_CARS;i++){const c=list[i];if(c){pipeline.cars[i].set(c.x,0,c.z,c.length*.6);pipeline.moves[i].set(c.mx,c.mz);}else pipeline.cars[i].w=0;}
     pipeline.hero.set(p.x,4+state.flightHeight,p.y,state.walking?6:state.heroSize||12.5);
     camera.updateMatrixWorld();
-    if(level<6){if(csm.camera.aspect!==csm.aspect_){csm.aspect_=csm.camera.aspect;csm.updateFrustums();}csm.update();}
-    else csm.lights[0].position.set(...look.way).multiplyScalar(100).add(csm.lights[0].target.position.set(p.x,0,p.y)),csm.lights[0].target.updateMatrixWorld();
-    if(level>=5)reflect();
+    if(shadowed){if(csm.camera.aspect!==csm.aspect_){csm.aspect_=csm.camera.aspect;csm.updateFrustums();}csm.update();
+      // a sombra de perto sai em todo quadro; as duas de longe se revezam
+      turn++;csm.lights.forEach((l,i)=>{l.shadow.autoUpdate=false;l.shadow.needsUpdate=allShadows||i===0||turn%2===i-1;});allShadows=false;}
+    else csm.lights[0].position.copy(look.way).multiplyScalar(100).add(csm.lights[0].target.position.set(p.x,0,p.y)),csm.lights[0].target.updateMatrixWorld();
+    if(mirrored&&level>=5)reflect();
     sky.dome.position.copy(camera.position);
     renderer.setRenderTarget(pipeline.main);renderer.clear();renderer.render(scene,camera);
     pipeline.render(camera,level,look,onlyAo);
     renderer.info.autoReset=true;
   }
   setLevel(0);
-  return {setLevel,begin,car,ground,render,smoke(list){particles=list;},height:town.height,clearSight:town.clearSight,pbr,realize,
-    get level(){return level;},get fps(){return fps;},get struggling(){return struggling>4;},
-    stats:()=>({nivel:level,pecas:town.parts.count,chamadas:renderer.info.render.calls,triangulos:renderer.info.render.triangles,resolucao:+scale.toFixed(2)})};
+  return {setLevel,prepared,prepare,pace,begin,car,ground,render,smoke(list){particles=list;},height:town.height,posts:town.posts,clearSight:town.clearSight,pbr,realize,
+    get level(){return level;},get fps(){return fps;},
+    stats:()=>({nivel:level,pecas:town.parts.count,chamadas:renderer.info.render.calls,triangulos:renderer.info.render.triangles,resolucao:+pace.scale.toFixed(2)})};
 }

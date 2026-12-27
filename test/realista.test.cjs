@@ -46,3 +46,54 @@ test('no modo realista, nenhum poste fica na pista nem dentro de um prédio', as
     }
   }
 });
+
+test('no modo realista, o carro bate no poste e não atravessa', () => {
+  const context = vm.createContext({});
+  for (const file of ['util', 'car']) vm.runInContext(readFileSync(join(__dirname, '..', 'js', file + '.js'), 'utf8'), context);
+  const run = posts => vm.runInContext(`(posts => {
+    const c = { x: 0, y: 0, a: 0, vx: 90, vy: 0, speed: 90 }, open = { solid: () => false };
+    let hit = 0;
+    for (let k = 0; k < 120; k++) { c.x += c.vx / 60; c.y += c.vy / 60; hit = Math.max(hit, collidePlayer(c, open, [], false, posts)); }
+    return { x: c.x, hit };
+  })`, context)(posts);
+  const free = run(undefined), stopped = run([[60, 0]]);
+  assert.ok(free.x > 150 && free.hit === 0);
+  assert.ok(stopped.x < 55 && stopped.hit > 60);
+});
+
+test('a chuva vai e volta com o relógio do jogo, e o chão seca depois', () => {
+  const context = vm.createContext({});
+  for (const file of ['util', 'clima']) vm.runInContext(readFileSync(join(__dirname, '..', 'js', file + '.js'), 'utf8'), context);
+  const { rainy, longest, jump, drying } = vm.runInContext(`(() => {
+    let rainy = 0, dry = 0, longest = 0, jump = 0, drying = false;
+    const days = 30 * 1440;
+    for (let m = 0; m < days; m++) {
+      const r = Clima.rain(m);
+      jump = Math.max(jump, Math.abs(r - Clima.rain(m + 1)));
+      if (r > 0) { rainy++; dry = 0; } else { dry++; longest = Math.max(longest, dry); if (Clima.wet(m) > 0.3) drying = true; }
+    }
+    return { rainy: rainy / days, longest, jump, drying };
+  })()`, context);
+  assert.ok(rainy > 0.08 && rainy < 0.4, 'fração com chuva: ' + rainy);
+  assert.ok(longest < 2880, 'maior seca, em minutos: ' + longest);
+  assert.ok(jump < 0.1 && drying);
+});
+
+test('o modo realista sobe devagar e desiste quando o aparelho não aguenta', async () => {
+  const { createPace } = await import('../src/real/pace.js');
+  const orders = (ms, seconds) => {
+    let now = 0;
+    const pace = createPace(() => now), list = [];
+    pace.run(true);
+    for (let t = 0; t < seconds * 1000; t += ms) { now += ms; pace.tick(); const o = pace.take(); if (o) list.push([o, now]); }
+    return { list, pace };
+  };
+  const fast = orders(16, 10);
+  assert.ok(fast.list.length && fast.list.every(([o]) => o === 'subir') && fast.pace.steady);
+  assert.ok(fast.list[0][1] > 1500);
+  assert.equal(orders(60, 10).list[0][0], 'descer');
+  // quadros de vários segundos são o pior caso e precisam contar
+  const frozen = orders(3000, 30);
+  assert.equal(frozen.list[0][0], 'socorro');
+  assert.equal(frozen.pace.steady, false);
+});

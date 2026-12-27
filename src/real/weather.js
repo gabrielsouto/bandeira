@@ -33,7 +33,7 @@ export function createWeather(scene){
         vec3 side=normalize(cross(dir,normalize(p-cameraPosition)))*(.014+.014*seed.w);
         vec3 at=p-dir*len*position.y+side*position.x;
         float d=distance(p,cameraPosition);
-        vC=(lightAt(p)*.62+vec3(.022,.026,.034))*smoothstep(8.,24.,d)*smoothstep(85.,45.,d)*step(.2,p.y);vY=position.y;
+        vC=(lightAt(p)*.62+mix(vec3(.11,.12,.13),vec3(.022,.026,.034),uNight))*smoothstep(8.,24.,d)*smoothstep(85.,45.,d)*step(.2,p.y);vY=position.y;
         gl_Position=projectionMatrix*viewMatrix*vec4(at,1.);
       }`,
     fragmentShader:'varying vec3 vC;varying float vY;void main(){gl_FragColor=vec4(vC*sin(vY*3.14),0.);}'}));
@@ -46,7 +46,7 @@ export function createWeather(scene){
         vec2 r=fract(seed.xy+vec2(.7548,.5698)*n);vec2 at=mod(r*150.-cameraPosition.xz+75.,150.)-75.+cameraPosition.xz;
         vec3 right=vec3(viewMatrix[0][0],viewMatrix[1][0],viewMatrix[2][0]);float s=.25+.7*vT;
         vec3 p=vec3(at.x,.12,at.y);q=position.xy;
-        vC=(lightAt(p)*.8+vec3(.02))*(1.-vT)*smoothstep(75.,30.,distance(p,cameraPosition));
+        vC=(lightAt(p)*.8+mix(vec3(.14),vec3(.02),uNight))*(1.-vT)*smoothstep(75.,30.,distance(p,cameraPosition));
         gl_Position=projectionMatrix*viewMatrix*vec4(p+right*q.x*s+vec3(0.,q.y*s*1.3,0.),1.);}`,
     fragmentShader:`varying vec3 vC;varying vec2 q;varying float vT;
       void main(){float d=abs(q.y-(.15+1.1*abs(q.x)*abs(q.x)));float a=smoothstep(.16,.0,d)*smoothstep(1.,.6,abs(q.x))*step(.25,fract(q.x*3.+vT));gl_FragColor=vec4(vC*a,0.);}`}));
@@ -67,9 +67,10 @@ export function createWeather(scene){
     place.setXYZW(i,x,y,z,size);ink.setXYZW(i,r,g,b,a);
   }
   return {wind:wind.uWind.value,
-    update(level,dt,cars,particles){
-      rain.visible=splash.visible=level>=8;cloud.instanceCount=0;
-      if(level>=8)for(const car of cars){
+    update(level,dt,cars,particles,fall=0,wet=0){
+      rain.visible=level>0&&fall>.02;splash.visible=level>=8&&fall>.02;cloud.instanceCount=0;
+      drops.instanceCount=Math.ceil(3600*fall);hits.instanceCount=Math.ceil(520*fall);
+      if(level>=8&&wet>.3)for(const car of cars){
         const speed=Math.hypot(car.vx,car.vz);if(speed<35||car.air>1||car.far>260)continue;
         car.owed=Math.min(4,(car.owed||0)+dt*speed*(car.player?.55:.22));
         while(car.owed>1&&spray.length<MAX*.8){

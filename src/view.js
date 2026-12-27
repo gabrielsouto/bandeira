@@ -62,6 +62,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
   const ui=announcer.getContext('2d');
   const point=new THREE.Vector3(), pools=new Map(), people={plain:[],real:[]};
   let real=null,realistic=false,smoothSpeed=0;
+  const alive=()=>realistic&&!!real&&real.level>0;
   let usedPeople=0,frame=null,heading=0,prevX=NaN,prevZ=NaN,lastDark=-1,width=0,height=0;
   function resize(){
     width=innerWidth;height=innerHeight;renderer.setSize(width,height,false);
@@ -69,7 +70,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
   }
   function begin(state){
     if(width!==innerWidth||height!==innerHeight)resize();
-    frame=state;usedPeople=0;props.begin();if(real)real.begin(state);
+    frame=state;usedPeople=0;props.begin();if(real){real.begin(state);govern();}
     for(const pool of pools.values())pool.used=0;
     const p=state.player, jumped=!Number.isFinite(prevX)||Math.hypot(p.x-prevX,p.y-prevZ)>36;
     const da=Math.atan2(Math.sin(p.a-heading),Math.cos(p.a-heading));
@@ -91,14 +92,14 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
       const approach=state.landing?1-THREE.MathUtils.smoothstep(state.landing.distance,14,115):0;
       const back=(state.walking?30:45)+approach*30;
       let lag=0,sway=0,bob=0;
-      if(realistic&&real.level>=8){
+      if(alive()&&real.level>=8){
         // peso: a câmera fica para trás quando o veículo arranca e treme de leve em alta velocidade
         const speed=Math.hypot(p.vx||0,p.vy||0);smoothSpeed=jumped?speed:smoothSpeed+(speed-smoothSpeed)*(1-Math.exp(-Math.max(0,state.dt)*2.6));
         lag=THREE.MathUtils.clamp((speed-smoothSpeed)*.11,-5,9);const k=Math.max(0,speed-70)*.0009,t=state.time;
         sway=k*(Math.sin(t*31)+.6*Math.sin(t*53+1));bob=k*(Math.sin(t*37+2)+.6*Math.sin(t*61));
       }
       camera.position.set(p.x-(back+lag)*fx-(3+sway)*fz,air+10+back*.29+approach*33+bob,p.y-(back+lag)*fz+(3+sway)*fx);
-      if(realistic&&real.level)real.clearSight(p.x,p.y,camera.position);else town.clearSight(p.x,p.y,camera.position,air+4,true);
+      if(alive())real.clearSight(p.x,p.y,camera.position);else town.clearSight(p.x,p.y,camera.position,air+4,true);
       const lookAhead=(state.walking?15:25)*(1-approach);
       const roof=state.landing?height_(state.landing.pad.x,state.landing.pad.y):air;
       camera.lookAt(p.x+lookAhead*fx,air+(state.walking?4:6.3)-approach*(air-roof)*.48,p.y+lookAhead*fz);
@@ -158,8 +159,9 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     ui.restore();
   }
   function vehicle(spr,x,z,a,brake,isPlayer,isPolice,alpha){
+    if(isPlayer)sample=spr;
     if(Math.hypot(x-frame.player.x,z-frame.player.y)>(overhead?650:1050))return;
-    const lifelike=realistic&&real.level>0;
+    const lifelike=alive();
     const simple=lifelike&&!isPlayer&&Math.hypot(x-frame.player.x,z-frame.player.y)>150;
     const key=[spr.body,spr.art,spr.bag,isPolice,alpha<1,lifelike,simple].join(':');
     if(!pools.has(key))pools.set(key,{used:0,models:[]});
@@ -205,7 +207,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     model.position.set(x,.34+(isPlayer?frame.flightHeight:0),z);model.rotation.y=-a;
   }
   function person(x,z,shirt,hair,anim,wave){
-    const lifelike=realistic&&real.level>0,list=lifelike?people.real:people.plain;
+    const lifelike=alive(),list=lifelike?people.real:people.plain;
     let model=list[usedPeople++];
     if(!model){model=lifelike?realPerson():personModel();list.push(model);scene.add(model);}
     (lifelike?poseReal:posePerson)(model,shirt,hair,anim,wave);model.visible=true;model.position.set(x,.38,z);
@@ -235,7 +237,7 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     ui.rotate(a);ui.imageSmoothingEnabled=false;ui.drawImage(icon,-9,-9,18,18);ui.restore();
   }
   function finish(x,z){
-    const lifelike=realistic&&real.level>0;
+    const lifelike=alive();
     if(!lifelike)town.sync(x,z,frame.dark);
     for(const pool of pools.values())for(let i=pool.used;i<pool.models.length;i++)pool.models[i].visible=false;
     for(const list of [people.plain,people.real])for(let i=(list===people.real)===lifelike?usedPeople:0;i<list.length;i++)list[i].visible=false;
@@ -245,24 +247,53 @@ export function create({canvas, surface, atlas, city, overhead, lamps}) {
     frame=null;
   }
   // ---------- modo realista ----------
-  const height_=(x,z)=>realistic&&real.level?real.height(x,z):town.height(x,z);
-  let level=9;
-  function setRealistic(on){
-    if(on&&!real)real=createReal({renderer,scene,camera,legacy,city,atlas,surface,lamps,fixtures:town.fixtures});
-    realistic=on;if(real)setLevel(level,false);
-  }
-  function setLevel(n,keep=true){
-    if(keep)level=n;
-    if(!real)return;
-    real.setLevel(realistic?n:0);props.dress(realistic&&n>0?real:null);
-    landingZone.userData.effect=true;
+  const height_=(x,z)=>alive()?real.height(x,z):town.height(x,z);
+  // `level` é o nível pedido; `real.level` é o que está na tela. Entre um e outro, a placa prepara os
+  // efeitos em segundo plano e o jogo segue desenhando o que já funcionava.
+  let level=1,auto=true,ceiling=9,busy=false,turn=0,gaveUp=false,dropped=false,sample=null;
+  function apply(n){
+    real.setLevel(n);props.dress(n>0?real:null);landingZone.userData.effect=true;
     // o resultado do modo realista já sai suavizado e em tamanho próprio
-    renderer.setPixelRatio(realistic&&n>0?Math.min(window.devicePixelRatio,1.25):Math.min(window.devicePixelRatio,1.6));width=0;lastDark=-1;
+    renderer.setPixelRatio(n>0?Math.min(window.devicePixelRatio,1.25):Math.min(window.devicePixelRatio,1.6));width=0;lastDark=-1;
   }
-  return {LEVELS,setRealistic,setLevel,smoke:list=>{if(realistic)real.smoke(list);},stats:()=>real?.stats(),
-    get level(){return realistic?level:0;},get bare(){return realistic&&level>0;},get fps(){return real?.fps||0;},get struggling(){return !!real?.struggling;},
+  // um carro, um carro transparente e uma pessoa, para os programas deles também ficarem prontos
+  const guests=()=>[...(sample?[realVehicle(sample,false,false),realVehicle(sample,false,true)]:[]),realPerson(),...props.samples(real)];
+  async function show(){
+    const mine=++turn,current=()=>mine===turn;
+    if(!realistic){busy=false;if(real){real.pace.run(false);if(real.level)apply(0);}return;}
+    if(!real||!real.prepared(level)){
+      busy=true;real?.pace.run(false);
+      try{
+        await new Promise(go=>setTimeout(go,60));// deixa a tela mostrar o aviso antes
+        if(!current())return;
+        real??=createReal({renderer,scene,camera,legacy,city,atlas,surface,lamps,fixtures:town.fixtures});
+        if(!await real.prepare(level,current,guests)||!current())return;
+      }catch(error){console.error(error);if(current()){busy=false;gaveUp=true;}return;}
+    }
+    busy=false;apply(level);real.pace.run(level>0);
+  }
+  function setRealistic(on){if(on===realistic)return;realistic=on;gaveUp=false;show();}
+  function setLevel(n){auto=false;level=n;show();}
+  function setAuto(top=9){auto=true;ceiling=top;level=Math.min(1,top);show();}
+  // sobe devagar, desce depressa e, se nem o nível 1 couber, desiste
+  function govern(){
+    if(busy||!alive())return;
+    const order=real.pace.take();if(!order)return;
+    if(order==='subir'){if(auto&&level<ceiling){level++;show();}else real.pace.sharpen();return;}
+    if(order==='descer'&&!auto)return void(dropped=true);
+    const next=order==='socorro'?level-3:level-1;
+    if(next<1&&level<=1){gaveUp=true;return;}
+    level=Math.max(1,next);ceiling=level;auto=true;dropped=true;show();
+  }
+  canvas.addEventListener('webglcontextlost',()=>{if(realistic)gaveUp=true;});
+  return {LEVELS,setRealistic,setLevel,setAuto,posts:(x,z)=>alive()?[...real.posts(x,z),...props.poles.filter(p=>Math.hypot(p[0]-x,p[1]-z)<24)]:[],smoke:list=>{if(alive())real.smoke(list);},stats:()=>real?.stats(),sharp(){real.pace.fix();},
+    get level(){return realistic?level:0;},get auto(){return auto;},get busy(){return busy;},get bare(){return alive();},get fps(){return real?.fps||0;},
+    // ainda não se sabe se o aparelho aguenta o nível atual
+    get trying(){return realistic&&level>0&&(busy||!real?.pace.steady);},get gaveUp(){return gaveUp;},
+    // avisa uma vez só que o nível ficou pesado
+    get dropped(){const d=dropped;dropped=false;return d;},
     // no realista os prédios da cidade original são mais altos: o helicóptero voa acima deles
-    get cruise(){return realistic&&level>0&&!city.geo?150:0;},setOverhead(value){overhead=value;camera.fov=value?40:60;camera.updateProjectionMatrix();setReach();},begin,finish,vehicle,person,props,direction,worldText,announcement:t=>textAt(t,width/2,height*.42,'#ffd23f',42),height:height_,
+    get cruise(){return alive()&&!city.geo?150:0;},setOverhead(value){overhead=value;camera.fov=value?40:60;camera.updateProjectionMatrix();setReach();},begin,finish,vehicle,person,props,direction,worldText,announcement:t=>textAt(t,width/2,height*.42,'#ffd23f',42),height:height_,
     floatText:(text,x,z,color)=>worldText(text,x,z,color,15),
     show(on){canvas.hidden=announcer.hidden=!on;}};
 }

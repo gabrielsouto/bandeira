@@ -14,9 +14,10 @@ export const U={
   uBeamD:{value:Array.from({length:BEAMS},()=>new THREE.Vector4(1,0,0,.9))},
   uBeamC:{value:Array.from({length:BEAMS},()=>new THREE.Vector3())}
 };
-export function prepareTextures(renderer){
+let baking=null;
+export async function prepareTextures(renderer,ready){
   if(U.uTexA.value)return;
-  const [a,b]=bakeTextures(renderer);U.uTexA.value=a;U.uTexB.value=b;
+  const [a,b]=await(baking??=bakeTextures(renderer,ready));U.uTexA.value=a;U.uTexB.value=b;
 }
 
 export const PARS=`

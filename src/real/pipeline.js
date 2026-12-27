@@ -69,7 +69,7 @@ export function createPipeline(renderer){
       for(int i=0;i<N;i++){
         float t=(float(i)+j)/float(N);t=far_*t*mix(.35,1.,t);float dt=t-before;before=t;vec3 p=uEye+ray*t;
         if(p.y<0.||p.y>95.)continue;
-        float mist=exp(-p.y/34.)*(.35+1.3*texture(uTexA,vec3(p.xz*.0042+vec2(uTime*.006,uTime*.003)+p.y*.004,6.)).r);
+        float mist=exp(-p.y/34.)*(.35+1.3*textureLod(uTexA,vec3(p.xz*.0042+vec2(uTime*.006,uTime*.003)+p.y*.004,6.),0.).r);
         vec4 e=textureLod(uLamps,p.xz/uWorld,0.);
         float drop=(26.4-p.y)/26.4;vec3 c=e.rgb*.055*smoothstep(1.35,.4,p.y/26.4);
         if(drop>0.){float r=1.6+19.*drop;c+=vec3(1.,.60,.27)*pow(e.a+1e-9,90./(r*r))*(1.5/(1.+6.*drop));}
@@ -110,7 +110,7 @@ export function createPipeline(renderer){
       gl_FragColor=vec4(texture2D(tBase,vUv).rgb+c*uKeep,1.);}`,{tMap:{value:null},tBase:{value:null},uTexel:{value:V()},uKeep:{value:.85}});
 
   // ---------- acabamento: o único lugar em que a luz vira cor de tela ----------
-  const finish=pass(`uniform sampler2D tMap,tBloom;uniform float uBloom,uExposure,uFilm,uSoft,uFrame;uniform vec2 uSize;
+  const finish=pass(`uniform sampler2D tMap,tBloom;uniform float uBloom,uExposure,uFilm,uSoft,uFrame,uDark;uniform vec2 uSize;
     vec3 aces(vec3 v){v=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777)*v;v=(v*(v+.0245786)-.000090537)/(v*(.983729*v+.4329510)+.238081);
       return clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602)*v,0.,1.);}
     float h(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
@@ -120,40 +120,42 @@ export function createPipeline(renderer){
       if(uFilm>0.){vec2 off=d*smoothstep(.18,.5,r2)*.0075;c.r=shot(vUv+off).r;c.b=shot(vUv-off).b;}
       c*=uExposure;
       if(uFilm>0.){
-        c*=1.-smoothstep(.12,.62,r2)*.5;
+        c*=1.-smoothstep(.12,.62,r2)*mix(.22,.5,uDark);
         c=aces(c*1.55);float l=dot(c,vec3(.2126,.7152,.0722));
         c=mix(vec3(l),c,1.02);
         // sombras para o azul-petróleo, luzes para o âmbar; cores fortes (o carro) quase não mudam
         float sat=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)),keep=1.-smoothstep(.25,.6,sat);
-        c+=keep*(vec3(-.014,.012,.016)*(1.-smoothstep(0.,.35,l))*smoothstep(0.,.05,l)+vec3(.040,.012,-.040)*smoothstep(.25,.8,l));
+        c+=keep*mix(.35,1.,uDark)*(vec3(-.014,.012,.016)*(1.-smoothstep(0.,.35,l))*smoothstep(0.,.05,l)+vec3(.040,.012,-.040)*smoothstep(.25,.8,l));
         c=clamp(c,0.,1.);c=mix(c,c*c*(3.-2.*c),.22);
       }else if(uSoft>0.)c=mix(c,.7+.3*(1.-exp(-(c-.7)/.3)),step(.7,c));
       c=clamp(c,0.,1.);c=mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));
       float g=h(gl_FragCoord.xy+fract(uFrame*.6180339)*917.)-.5;c+=g*(uFilm>0.?.024*(1.-.5*dot(c,vec3(.333))):1./255.);
       gl_FragColor=vec4(c,1.);
-    }`,{tMap:{value:null},tBloom:{value:up[0].texture},uBloom:{value:0},uExposure:{value:1},uFilm:{value:0},uSoft:{value:0},uFrame:shared.uFrame,uSize:{value:V()}});
+    }`,{tMap:{value:null},tBloom:{value:up[0].texture},uBloom:{value:0},uExposure:{value:1},uFilm:{value:0},uSoft:{value:0},uDark:{value:1},uFrame:shared.uFrame,uSize:{value:V()}});
   const show=pass('uniform sampler2D tMap;void main(){float a=texture2D(tMap,vUv).r;gl_FragColor=vec4(vec3(pow(a,1./2.2)),1.);}',{tMap:{value:aoA.texture}});
 
   const now=new THREE.Matrix4(),size=V();let w=0,h=0,first=true;
   function draw(material,to){quad.material=material;renderer.setRenderTarget(to);quad.render(renderer);}
   return {main,mirror,cars:blur.uniforms.uCars.value,moves:blur.uniforms.uMove.value,hero:blur.uniforms.uHero.value,
-    resize(width,height){
+    resize(width,height,samples=4){
       width=Math.max(16,Math.round(width));height=Math.max(16,Math.round(height));if(width===w&&height===h)return;
-      w=width;h=height;const hw=Math.ceil(w/2),hh=Math.ceil(h/2);
+      w=width;h=height;main.samples=samples;const hw=Math.ceil(w/2),hh=Math.ceil(h/2);
       for(const t of [main,lit,moved])t.setSize(w,h);for(const t of [mirror,aoA,aoB,fogA,fogB])t.setSize(hw,hh);
       down.forEach((t,i)=>t.setSize(Math.max(2,w>>(i+1)),Math.max(2,h>>(i+1))));up.forEach((t,i)=>t.setSize(Math.max(2,w>>(i+1)),Math.max(2,h>>(i+1))));
       shared.uHalf.value.set(hw,hh);
     },
     cut(){first=true;},
+    // programas de que cada nível precisa, para preparar antes de usar
+    needs(level){return [finish,...(level>=4?[gtao,soften,join]:[]),...(level>=6?[shrink,grow]:[]),...(level>=7?[air]:[]),...(level>=8?[blur]:[])];},
     render(camera,level,look,onlyAo=false){
       shared.uFrame.value=(shared.uFrame.value+1)%64;shared.uInvProj.value.copy(camera.projectionMatrixInverse);shared.uInvView.value.copy(camera.matrixWorld);
-      const ao=level>=4,mist=level>=7,motion=level>=8,bloom=level>=6;
+      const ao=level>=4,mist=level>=7&&look.night>.02,motion=level>=8,bloom=level>=6;
       const smooth=(a,b,k)=>{for(const [from,to,x,y] of [[a,b,k/a.width,0],[b,a,0,k/a.height]]){soften.uniforms.tMap.value=from.texture;soften.uniforms.uStep.value.set(x,y);draw(soften,to);}};
       if(ao){gtao.uniforms.uProj.value.copy(camera.projectionMatrix);draw(gtao,aoA);smooth(aoA,aoB,1);}
       if(onlyAo&&ao){draw(show,null);return;}
       if(mist){air.uniforms.uEye.value.copy(camera.position);draw(air,fogA);smooth(fogA,fogB,1.5);}
       let image=main;
-      if(ao||mist){join.uniforms.uAo.value=ao?1:0;join.uniforms.uAir.value=mist?1:0;draw(join,lit);image=lit;}
+      if(ao||mist){join.uniforms.uAo.value=ao?1:0;join.uniforms.uAir.value=mist?look.night:0;draw(join,lit);image=lit;}
       now.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
       if(motion&&!first){blur.uniforms.tScene.value=image.texture;blur.uniforms.uNow.value.copy(now);draw(blur,moved);image=moved;}
       blur.uniforms.uBefore.value.copy(now);first=false;
@@ -163,7 +165,7 @@ export function createPipeline(renderer){
         for(let i=BLOOM-2;i>=0;i--){grow.uniforms.tMap.value=from.texture;grow.uniforms.tBase.value=down[i].texture;grow.uniforms.uTexel.value.set(1/from.width,1/from.height);draw(grow,up[i]);from=up[i];}
       }
       finish.uniforms.tMap.value=image.texture;finish.uniforms.uBloom.value=bloom?look.bloom:0;finish.uniforms.uExposure.value=look.exposure;
-      finish.uniforms.uFilm.value=level>=9?1:0;finish.uniforms.uSoft.value=level>=3?1:0;
+      finish.uniforms.uDark.value=look.night;finish.uniforms.uFilm.value=level>=9?1:0;finish.uniforms.uSoft.value=level>=3?1:0;
       draw(finish,null);
     }};
 }
